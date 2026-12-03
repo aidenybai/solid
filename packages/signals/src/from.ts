@@ -166,10 +166,10 @@ export function from<T>(source: FromSource<T>): AsyncIterable<T> {
       let done = false;
       let failed = false;
       let failure: unknown;
-      let waiting: {
+      const waiting = new Set<{
         resolve(r: IteratorResult<T>): void;
         reject(e: unknown): void;
-      } | null = null;
+      }>();
       let unsubscribe: (() => void) | null = null;
       let closed = false;
       let queued = false;
@@ -188,19 +188,17 @@ export function from<T>(source: FromSource<T>): AsyncIterable<T> {
         } catch {}
       };
       const settle = () => {
-        if (!waiting) return;
-        const w = waiting;
-        if (has) {
-          waiting = null;
-          has = false;
-          w.resolve({ value: latest as T, done: false });
-        } else if (failed) {
-          waiting = null;
-          failed = false;
-          w.reject(failure);
-        } else if (done) {
-          waiting = null;
-          w.resolve({ value: undefined, done: true });
+        for (const w of waiting) {
+          if (has) {
+            has = false;
+            w.resolve({ value: latest as T, done: false });
+          } else if (failed) {
+            failed = false;
+            w.reject(failure);
+          } else if (done) {
+            w.resolve(DONE);
+          } else break;
+          waiting.delete(w);
         }
       };
 
@@ -209,7 +207,7 @@ export function from<T>(source: FromSource<T>): AsyncIterable<T> {
           if (done) return;
           latest = value;
           has = true;
-          if (waiting && !queued) {
+          if (waiting.size && !queued) {
             queued = true;
             queueMicrotask(() => {
               queued = false;
@@ -246,11 +244,10 @@ export function from<T>(source: FromSource<T>): AsyncIterable<T> {
       const finish = (): IteratorResult<T> => {
         close();
         has = false;
-        if (waiting) {
-          const w = waiting;
-          waiting = null;
-          w.resolve(DONE);
-        }
+        failed = false;
+        failure = undefined;
+        for (const w of waiting) w.resolve(DONE);
+        waiting.clear();
         return DONE;
       };
 
@@ -272,7 +269,7 @@ export function from<T>(source: FromSource<T>): AsyncIterable<T> {
           }
           if (done) return Promise.resolve({ value: undefined, done: true });
           return new Promise((resolve, reject) => {
-            waiting = { resolve, reject };
+            waiting.add({ resolve, reject });
           });
         },
         return(): Promise<IteratorResult<T>> {
