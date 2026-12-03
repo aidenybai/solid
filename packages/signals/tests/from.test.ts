@@ -277,6 +277,70 @@ describe("from: basics", () => {
   });
 });
 
+describe("from: outstanding subscription pulls", () => {
+  it.each(["complete", "error", "return"] as const)("settles every pull on %s", async kind => {
+    const log: string[] = [];
+    const src = source<number>("a", log);
+    const iterator = from(src)[Symbol.asyncIterator]();
+    const settled: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      Promise.resolve(iterator.next()).then(
+        result => settled.push(`${i}:${result.done ? "done" : result.value}`),
+        () => settled.push(`${i}:error`)
+      );
+    }
+    if (kind === "return") await iterator.return!();
+    else if (kind === "error") src.error(new Error("boom"));
+    else src.complete();
+    await Promise.resolve();
+    expect(settled).toEqual(
+      kind === "error" ? ["0:error", "1:done", "2:done"] : ["0:done", "1:done", "2:done"]
+    );
+    expect(log).toEqual(["open a", "close a"]);
+  });
+
+  it("delivers coalesced values to outstanding pulls in order", async () => {
+    const src = source<number>("a", []);
+    const iterator = from(src)[Symbol.asyncIterator]();
+    const settled: number[] = [];
+    for (let i = 0; i < 2; i++) {
+      Promise.resolve(iterator.next()).then(result => settled.push(result.value));
+    }
+    src.next(1);
+    src.next(2);
+    await microtasks();
+    expect(settled).toEqual([2]);
+    src.next(3);
+    await microtasks();
+    expect(settled).toEqual([2, 3]);
+    await iterator.return!();
+  });
+
+  it("settles every outstanding pull when its owner is disposed", async () => {
+    const src = source<number>("a", []);
+    const settled: boolean[] = [];
+    let dispose!: () => void;
+    createRoot(d => {
+      dispose = d;
+      const iterator = from(src)[Symbol.asyncIterator]();
+      for (let i = 0; i < 2; i++) {
+        Promise.resolve(iterator.next()).then(result => settled.push(result.done!));
+      }
+    });
+    dispose();
+    await Promise.resolve();
+    expect(settled).toEqual([true, true]);
+  });
+
+  it("discards an unread error when returned", async () => {
+    const src = source<number>("a", []);
+    const iterator = from(src)[Symbol.asyncIterator]();
+    src.error(new Error("boom"));
+    await iterator.return!();
+    await expect(iterator.next()).resolves.toEqual({ done: true, value: undefined });
+  });
+});
+
 describe("from: no owner and forbidden scopes", () => {
   it("emits no NO_OWNER_CLEANUP when created with no owner (after an await)", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
